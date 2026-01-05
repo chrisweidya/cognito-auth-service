@@ -1,0 +1,16 @@
+# setup
+# 1) pip install pre-commit
+# 2) pre-commit install && pre-commit autoupdate
+
+repos:
+  - repo: https://github.com/PyCQA/flake8
+    rev: 7.0.0
+    hooks:
+      - id: flake8
+        args: ["--select=E20,E21,E22,E23,E24,E3,F401,F8", "--ignore=E226"]
+
+  - repo: https://github.com/pycqa/isort
+    rev: 5.13.2
+    hooks:
+      - id: isort
+        name: isort (python)

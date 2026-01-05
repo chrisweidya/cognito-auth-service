@@ -1,0 +1,36 @@
+x-common: &common
+  logging:
+    options:
+      max-size: "10m"
+      max-file: "5"
+  restart: unless-stopped
+  networks:
+    - auth-network
+  env_file:
+    - ./env/.env.local
+
+services:
+  api:
+    container_name: auth-api
+    build:
+      context: ./api
+      dockerfile: ./Dockerfile
+    # Enable port mapping to test api from local shell
+    # ports:
+    #   - 8000:8000
+    <<: *common
+
+  nginx:
+    container_name: auth-nginx
+    build:
+      context: ./nginx
+      dockerfile: ./Dockerfile
+    ports:
+      - 80:80
+    <<: *common
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+
+networks:
+  auth-network:
+    name: auth-network

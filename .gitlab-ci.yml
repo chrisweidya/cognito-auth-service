@@ -1,0 +1,258 @@
+stages:
+  - build
+  - test
+  - package
+  - deploy
+  - deploy-test
+  - release
+
+
+#-------------------------------------#
+#    Templates & Global Variables     #
+#-------------------------------------#
+
+include:
+  # link: https://gitlab.com/imda_dsl/mlops/gitlab-ci-templates
+  - project: 'imda_dsl/mlops/gitlab-ci-templates'
+    file: 
+      - test/security_scans.yml
+  - project: 'imda_dsl/ai-shopfloor/gptl-sal/ci-templates'
+    file:
+      - login/aws.yml
+      - test/code_quality.yml
+      - package/image.yml
+      - deploy/ecs.yml
+      - tests_smoke.yml
+      - system_integration_tests.yml
+
+
+
+#-------------------------------------#
+#        Package Docker Images        #
+#-------------------------------------#
+
+.pkg_image: &pkg_image
+  timeout: 30m
+  stage: package
+  image: !reference [.pkg_utils, image]
+  services:
+    - !reference [.pkg_utils, services]
+  script:
+    - cd $DOCKER_DIR
+    - !reference [.aws-assume, gitlab-idp]
+    - !reference [.pkg_utils, login]
+    - !reference [.pkg_utils, build]
+    - !reference [.pkg_utils, push]
+
+.file_rules: &file_rules
+  changes:
+    - api/**/*
+    - nginx/**/*
+
+# api -----------------
+
+.api_var: &api_var
+  DOCKER_DIR: api
+  DOCKERFILE: Dockerfile
+  IMAGE: ecr-aiss-gptl-sal-qnaauth
+  CONTAINER_REGISTRY: "ECR"
+
+
+# nginx -----------------
+
+.nginx_var: &nginx_var
+  DOCKER_DIR: nginx
+  DOCKERFILE: Dockerfile
+  IMAGE: ecr-aiss-gptl-sal-qnanginx
+  CONTAINER_REGISTRY: "ECR"
+
+
+# api auth
+package-api-dev:
+  <<: *pkg_image
+  variables:
+    <<: *api_var
+    TAG: dev
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      <<: *file_rules
+
+package-api-sit:
+  <<: *pkg_image
+  variables:
+    <<: *api_var
+    TAG: sit
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+package-api-stg:
+  <<: *pkg_image
+  stage: release
+  variables:
+    <<: *api_var
+    TAG: stg
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+
+# nginx
+package-nginx-dev:
+  <<: *pkg_image
+  variables:
+    <<: *nginx_var
+    TAG: dev
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      when: manual
+      <<: *file_rules
+
+package-nginx-sit:
+  <<: *pkg_image
+  variables:
+    <<: *nginx_var
+    TAG: sit
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+package-nginx-stg:
+  <<: *pkg_image
+  stage: release
+  variables:
+    <<: *nginx_var
+    TAG: stg
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+
+#-------------------------------------#
+#             Deploy EC2              #
+#-------------------------------------#
+
+.deploy_rules: &deploy_rules
+  stage: deploy
+  image: registry.gitlab.com/gitlab-org/cloud-deploy/aws-base:latest
+  before_script:
+    - ECS_CLUSTER=ecs-aiss-gptl-${TAG}-app-sal
+    - ECS_SERVICE=ecs-svc-aiss-gptl-${TAG}-app-sal-qnaauth
+    - ASG=asg-aiss-gptl-${TAG}-app-sal-qnaauth
+    - MIN=1;MAX=3;DESIRED=1
+  script: 
+    - !reference [.aws-assume, gitlab-idp]
+    - !reference [.ecs_utils, start]
+    - !reference [.ecs_utils, deploy]
+    - !reference [.ecs_utils, stop]
+
+deploy-ec2-dev:
+  variables:
+    TAG: dev
+  <<: *deploy_rules
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      <<: *file_rules
+
+deploy-ec2-sit: 
+  stage: deploy
+  variables:
+    TAG: sit
+  <<: *deploy_rules
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+deploy-ec2-stg:
+  needs: [package-nginx-stg, package-api-stg]
+  variables:
+    TAG: stg
+  <<: *deploy_rules
+  stage: release
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+#-------------------------------------#
+#         Post-Deploy Tests           #
+#-------------------------------------#
+
+.postd_aws_model_mr_rules: &postd_aws_model_mr_rules
+  stage: deploy-test
+  image: registry.gitlab.com/gitlab-org/cloud-deploy/aws-base:latest
+  before_script:
+    - ECS_CLUSTER=ecs-aiss-gptl-${TAG}-app-sal
+    - ECS_SERVICE=ecs-svc-aiss-gptl-${TAG}-app-sal-qnamodel
+    - ASG=asg-aiss-gptl-${TAG}-app-sal-qnamodel
+    - MIN=1;MAX=3;DESIRED=1
+  rules:
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH && $BYPASS_SMOKE == "1"
+      <<: *file_rules
+      allow_failure: true
+    - if: $CI_MERGE_REQUEST_TARGET_BRANCH_NAME == $CI_DEFAULT_BRANCH && $BYPASS_SMOKE == "0"
+      <<: *file_rules
+      allow_failure: false
+  artifacts:
+    reports:
+      dotenv: state.env
+
+start-ec2-model-smoke:
+  <<: *postd_aws_model_mr_rules
+  script: 
+    - !reference [.aws-assume, gitlab-idp]
+    - !reference [.ecs_utils, start]
+    - echo "ORG_MAX=$ORG_MAX" > state.env
+    - echo "ORG_MIN=$ORG_MIN" >> state.env
+  needs: [deploy-ec2-dev]
+
+smoke-tests-qa:
+  needs: [start-ec2-model-smoke]
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+      <<: *file_rules
+
+stop-ec2-model-smoke:
+  <<: *postd_aws_model_mr_rules
+  needs: [start-ec2-model-smoke, smoke-tests-qa]
+  before_script:
+    - !reference [.aws-assume, gitlab-idp]
+  script:
+    - echo $ORG_MAX $ORG_MIN
+    - !reference [.ecs_utils, stop]
+
+
+# system integration tests
+
+start-ec2-model-sit:
+  variables:
+    TAG: sit
+  <<: *postd_aws_model_mr_rules
+  script: 
+    - !reference [.aws-assume, gitlab-idp]
+    - !reference [.ecs_utils, start]
+    - echo "ORG_MAX=$ORG_MAX" > state.env
+    - echo "ORG_MIN=$ORG_MIN" >> state.env
+  needs: [deploy-ec2-sit]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+system-integration-tests-qa:
+  needs: [start-ec2-model-sit]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules
+
+stop-ec2-model-sit:
+  <<: *postd_aws_model_mr_rules
+  variables:
+    TAG: sit
+  needs: [start-ec2-model-sit, system-integration-tests-qa]
+  before_script:
+    - !reference [.aws-assume, gitlab-idp]
+  script:
+    - !reference [.ecs_utils, stop]
+  rules:
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      <<: *file_rules

@@ -1,0 +1,16 @@
+[run]
+omit = 
+    ; test scripts
+    */test*.py
+
+    ; init scripts
+    */__init__.py
+
+[report]
+; Regexes for lines to exclude from consideration
+exclude_also =
+
+    ; Ignore parts from non-runnable code
+    if 0:
+    if __name__ == .__main__.:
+    if __name__ != .__main__.:

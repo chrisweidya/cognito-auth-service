@@ -1,0 +1,6 @@
+[DevOps] @imda_dsl/user-groups/imda-aipo-mlops
+docker-compose.yml
+.gitlab-ci.yml
+CODEOWNERS
+api/Dockerfile
+nginx/Dockerfile
